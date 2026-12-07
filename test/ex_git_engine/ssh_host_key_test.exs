@@ -1,10 +1,13 @@
 defmodule ExGitEngine.SshHostKeyTest do
   @moduledoc """
-  SSH clone and fetch with a PEM key verify the server against `~/.ssh/known_hosts`.
+  SSH clone and fetch with a PEM key verify the server against the given host keys, or
+  against `~/.ssh/known_hosts` without them.
 
   libgit2 reads `HOME` once, when the NIF loads, so each call runs in its own VM.
   """
   use ExUnit.Case, async: true
+
+  alias ExGitEngine.Git
 
   defmodule KeyCallback do
     @moduledoc "SSH daemon keys: one RSA host key; accepts any client key and reports it."
@@ -74,32 +77,60 @@ defmodule ExGitEngine.SshHostKeyTest do
         refute run(ctx) =~ "hostkey"
         assert_received :client_key_offered
       end
+
+      test "authenticates to a host whose key is in the given host keys", ctx do
+        refute run(ctx, [public_blob(rsa_key()), public_blob(ctx.host_key)]) =~ "hostkey"
+        assert_received :client_key_offered
+      end
+
+      test "given host keys replace known_hosts", ctx do
+        trust(ctx, ctx.host_key)
+
+        for host_keys <- [[], [public_blob(rsa_key())]] do
+          assert run(ctx, host_keys) =~ "invalid or unknown remote ssh hostkey"
+          refute_received :client_key_offered
+        end
+      end
+    end
+  end
+
+  test "raises when the host keys are not a list of binaries", %{home: home} do
+    url = "ssh://git@127.0.0.1:1/repo.git"
+
+    for auth <- [{"pem", :any}, {"pem", ["key", :any]}, {"pem", ["key" | "tail"]}, {:pem, []}] do
+      assert_raise ArgumentError, fn -> Git.repository_clone(url, home, true, [], auth) end
+      assert_raise ArgumentError, fn -> Git.repository_fetch(home, url, [], auth) end
     end
   end
 
   defp rsa_key, do: :public_key.generate_key({:rsa, 2048, 65_537})
 
-  defp trust(%{home: home, port: port}, {:RSAPrivateKey, _, n, e, _, _, _, _, _, _, _}) do
-    key = Base.encode64(:ssh_message.ssh2_pubkey_encode({:RSAPublicKey, n, e}))
+  defp public_blob({:RSAPrivateKey, _, n, e, _, _, _, _, _, _, _}),
+    do: :ssh_message.ssh2_pubkey_encode({:RSAPublicKey, n, e})
+
+  defp trust(%{home: home, port: port}, key) do
+    key = Base.encode64(public_blob(key))
     File.write!(Path.join(home, ".ssh/known_hosts"), "[127.0.0.1]:#{port} ssh-rsa #{key}\n")
   end
 
-  defp run(%{home: home, port: port, operation: operation}) do
+  defp run(%{home: home, port: port, operation: operation}, host_keys \\ nil) do
     url = "ssh://git@127.0.0.1:#{port}/repo.git"
 
     code = """
     alias ExGitEngine.Git
     pem = File.read!(#{inspect(Path.join(home, "client.pem"))})
     path = #{inspect(Path.join(home, "repo"))}
+    host_keys = #{inspect(host_keys, limit: :infinity)}
+    auth = if host_keys, do: {pem, host_keys}, else: pem
 
     result =
       case #{inspect(operation)} do
         :clone ->
-          Git.repository_clone(#{inspect(url)}, path, true, [], pem)
+          Git.repository_clone(#{inspect(url)}, path, true, [], auth)
 
         :fetch ->
           {:ok, _} = Git.repository_init(path, true)
-          Git.repository_fetch(path, #{inspect(url)}, ["+refs/heads/*:refs/heads/*"], pem)
+          Git.repository_fetch(path, #{inspect(url)}, ["+refs/heads/*:refs/heads/*"], auth)
       end
 
     {:error, _} = result

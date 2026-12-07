@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - 2026-12-07
+
+### Breaking changes
+
+- `Git.repository_clone/5` and `Git.repository_fetch/4` with an SSH private key PEM now check the server's host key, and return `{:error, %GitError{}}` with `invalid or unknown remote ssh hostkey` when it is not trusted. Pass the trusted keys as `{pem, host_keys}`, or have them in `~/.ssh/known_hosts` of the user running the VM. libgit2 reads `HOME` once, when the NIF loads, and `known_hosts` on every connection.
+- The same argument given as any other tuple raises `ArgumentError`. Before, it was ignored and meant no auth.
+
+### Added
+
+- `Git.repository_clone/5` and `Git.repository_fetch/4` accept `{pem, host_keys}`: an SSH private key PEM and the raw public keys of the only host keys to trust. `known_hosts` is then not used to decide.
+
+### Security
+
+- SSH clone and fetch with a PEM verify the server's host key. Since 0.10.0 (clone) and 0.10.1 (fetch) any host key was accepted, so a man-in-the-middle could pose as the server and send its own repository.
+
 ## [0.15.1] - 2026-11-16
 
 ### Added
@@ -258,6 +273,7 @@ First release as a standalone Hex package, extracted and modernised from [git.li
 - Tag peeling and `GitAgent` tag-related functions.
 - `references_target` resolution for symbolic refs.
 
+[0.16.0]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.13.1...v0.14.0
