@@ -236,7 +236,6 @@ git_engine_repository_odb(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 }
 
 static int git_engine_ssh_credential_cb(git_credential **, const char *, const char *, unsigned int, void *);
-static int git_engine_ssh_cert_check_cb(git_cert *, int, const char *, void *);
 
 ERL_NIF_TERM
 git_engine_repository_clone(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
@@ -293,9 +292,8 @@ git_engine_repository_clone(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 		memcpy(ssh_private_key, ssh_key_bin.data, ssh_key_bin.size);
 		ssh_private_key[ssh_key_bin.size] = '\0';
 
-		opts.fetch_opts.callbacks.credentials       = git_engine_ssh_credential_cb;
-		opts.fetch_opts.callbacks.certificate_check = git_engine_ssh_cert_check_cb;
-		opts.fetch_opts.callbacks.payload           = ssh_private_key;
+		opts.fetch_opts.callbacks.credentials = git_engine_ssh_credential_cb;
+		opts.fetch_opts.callbacks.payload     = ssh_private_key;
 	}
 
 	error = git_clone(&repo, (char *)url.data, (char *)local_path.data, &opts);
@@ -325,14 +323,6 @@ git_engine_ssh_credential_cb(
     if (!(allowed_types & GIT_CREDENTIAL_SSH_KEY) || !username_from_url)
         return GIT_PASSTHROUGH;
     return git_credential_ssh_key_memory_new(cred, username_from_url, NULL, (const char *)payload, "");
-}
-
-static int
-git_engine_ssh_cert_check_cb(git_cert *cert, int valid, const char *host, void *payload)
-{
-    (void)cert; (void)valid; (void)host; (void)payload;
-    /* ponytail: accept any host key; add fingerprint check if needed */
-    return 0;
 }
 
 ERL_NIF_TERM
@@ -381,9 +371,8 @@ git_engine_repository_fetch(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 		memcpy(ssh_private_key, ssh_key_bin.data, ssh_key_bin.size);
 		ssh_private_key[ssh_key_bin.size] = '\0';
 
-		fetch_opts.callbacks.credentials       = git_engine_ssh_credential_cb;
-		fetch_opts.callbacks.certificate_check = git_engine_ssh_cert_check_cb;
-		fetch_opts.callbacks.payload           = ssh_private_key;
+		fetch_opts.callbacks.credentials = git_engine_ssh_credential_cb;
+		fetch_opts.callbacks.payload     = ssh_private_key;
 	}
 
 	error = git_repository_open(&repo, (char *)repo_path.data);

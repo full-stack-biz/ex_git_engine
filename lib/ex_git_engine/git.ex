@@ -396,6 +396,9 @@ defmodule ExGitEngine.Git do
     - `nil` — no auth (public repos / system SSH agent)
     - `pid()` — HTTP runner: receives `{:credential_request, res_term, url}`, calls `credential_deliver/2`
     - `binary()` — SSH private key PEM for in-memory SSH key auth
+
+  An SSH server's host key must be in `~/.ssh/known_hosts` of the user running the VM, or the
+  call returns an error. libgit2 reads `HOME` once, when the NIF loads.
   """
   @spec repository_clone(binary, Path.t(), boolean, [binary], pid() | binary | nil) ::
           {:ok, repo} | {:error, term}
@@ -418,6 +421,8 @@ defmodule ExGitEngine.Git do
   - `nil` (or omit) — no auth (public repos / system SSH agent)
   - `pid()` — HTTP runner: receives `{:credential_request, res_term, url}`, calls `credential_deliver/2`
   - `binary()` — SSH private key PEM for in-memory SSH key auth
+
+  SSH host keys are checked as in `repository_clone/5`.
   """
   @spec repository_fetch(Path.t(), binary, [binary], pid() | binary | nil) :: :ok | {:error, term}
   def repository_fetch(_repo_path, _remote_url, _refspecs, _runner_pid),
