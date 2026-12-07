@@ -239,6 +239,7 @@ defmodule ExGitEngine.Git do
   alias ExGitEngine.GitStream
 
   @type repo :: reference
+  @type remote_auth :: nil | pid | binary | {pem :: binary, host_keys :: [binary]}
 
   @type oid :: binary
   @type signature :: {binary, binary, non_neg_integer, non_neg_integer}
@@ -396,11 +397,16 @@ defmodule ExGitEngine.Git do
     - `nil` — no auth (public repos / system SSH agent)
     - `pid()` — HTTP runner: receives `{:credential_request, res_term, url}`, calls `credential_deliver/2`
     - `binary()` — SSH private key PEM for in-memory SSH key auth
+    - `{binary(), [binary()]}` — the same PEM, and the only host keys to trust
 
-  An SSH server's host key must be in `~/.ssh/known_hosts` of the user running the VM, or the
-  call returns an error. libgit2 reads `HOME` once, when the NIF loads.
+  Host keys are raw SSH public keys: the decoded base64 field of a line like
+  `"ssh-ed25519 AAAAC3..."`. Give every key the server has, as any of them can be used. A server
+  with another key, or an empty list, returns an error before the private key is used.
+
+  Without host keys, the server's key must be in `~/.ssh/known_hosts` of the user running the VM.
+  libgit2 reads `HOME` once, when the NIF loads.
   """
-  @spec repository_clone(binary, Path.t(), boolean, [binary], pid() | binary | nil) ::
+  @spec repository_clone(binary, Path.t(), boolean, [binary], remote_auth) ::
           {:ok, repo} | {:error, term}
   def repository_clone(_url, _local_path, _bare, _headers, _runner_pid) do
     :erlang.nif_error(:not_loaded)
@@ -421,10 +427,11 @@ defmodule ExGitEngine.Git do
   - `nil` (or omit) — no auth (public repos / system SSH agent)
   - `pid()` — HTTP runner: receives `{:credential_request, res_term, url}`, calls `credential_deliver/2`
   - `binary()` — SSH private key PEM for in-memory SSH key auth
+  - `{binary(), [binary()]}` — the same PEM, and the only host keys to trust
 
   SSH host keys are checked as in `repository_clone/5`.
   """
-  @spec repository_fetch(Path.t(), binary, [binary], pid() | binary | nil) :: :ok | {:error, term}
+  @spec repository_fetch(Path.t(), binary, [binary], remote_auth) :: :ok | {:error, term}
   def repository_fetch(_repo_path, _remote_url, _refspecs, _runner_pid),
     do: :erlang.nif_error(:not_loaded)
 

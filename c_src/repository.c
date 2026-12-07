@@ -235,7 +235,47 @@ git_engine_repository_odb(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	return enif_make_tuple2(env, atoms.ok, term_odb);
 }
 
+/* Callback payload; libgit2 calls back on the NIF's own thread, so env stays valid. */
+typedef struct {
+	char *private_key;
+	ErlNifEnv *env;
+	ERL_NIF_TERM host_keys;
+} git_engine_ssh_auth;
+
 static int git_engine_ssh_credential_cb(git_credential **, const char *, const char *, unsigned int, void *);
+static int git_engine_ssh_host_key_cb(git_cert *, int, const char *, void *);
+
+/*
+ * Reads `pem` or `{pem, host_keys}`; with host keys, *pinned is 1.
+ * Returns 1 for SSH auth, 0 for any other term, -1 for a malformed tuple.
+ */
+static int
+git_engine_get_ssh_auth(ErlNifEnv *env, ERL_NIF_TERM term, ErlNifBinary *pem, ERL_NIF_TERM *host_keys, int *pinned)
+{
+	int arity;
+	const ERL_NIF_TERM *tuple;
+	ERL_NIF_TERM head, tail;
+	ErlNifBinary key;
+
+	*pinned = 0;
+	if (enif_inspect_binary(env, term, pem))
+		return 1;
+	if (!enif_get_tuple(env, term, &arity, &tuple))
+		return 0;
+	if (arity != 2 || !enif_inspect_binary(env, tuple[0], pem))
+		return -1;
+
+	for (tail = tuple[1]; enif_get_list_cell(env, tail, &head, &tail);) {
+		if (!enif_inspect_binary(env, head, &key))
+			return -1;
+	}
+	if (!enif_is_empty_list(env, tail))
+		return -1;
+
+	*host_keys = tuple[1];
+	*pinned = 1;
+	return 1;
+}
 
 ERL_NIF_TERM
 git_engine_repository_clone(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
@@ -249,6 +289,14 @@ git_engine_repository_clone(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	git_strarray headers = { NULL, 0 };
 	git_engine_credential_res *cred_res = NULL;
 	git_engine_credential_payload cred_payload;
+	ErlNifBinary ssh_key_bin;
+	git_engine_ssh_auth ssh_auth = { NULL, env, 0 };
+	int is_ssh, pinned;
+
+	/* argv[4]: PID = HTTP runner, PEM or {PEM, host keys} = SSH key, else = no auth */
+	is_ssh = git_engine_get_ssh_auth(env, argv[4], &ssh_key_bin, &ssh_auth.host_keys, &pinned);
+	if (is_ssh < 0)
+		return enif_make_badarg(env);
 
 	if (!enif_inspect_binary(env, argv[0], &url))
 		return enif_make_badarg(env);
@@ -269,10 +317,6 @@ git_engine_repository_clone(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	headers = git_strarray_from_list(env, argv[3]);
 	opts.fetch_opts.custom_headers = headers;
 
-	/* argv[4]: PID = HTTP runner, binary = SSH key PEM, else = no auth */
-	ErlNifBinary ssh_key_bin;
-	char *ssh_private_key = NULL;
-
 	if (enif_get_local_pid(env, argv[4], &cred_payload.runner_pid)) {
 		cred_res = enif_alloc_resource(git_engine_credential_type,
 		                               sizeof(git_engine_credential_res));
@@ -286,20 +330,22 @@ git_engine_repository_clone(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 
 		opts.fetch_opts.callbacks.credentials = git_engine_credential_acquire_cb;
 		opts.fetch_opts.callbacks.payload     = &cred_payload;
-	} else if (enif_inspect_binary(env, argv[4], &ssh_key_bin)) {
-		ssh_private_key = malloc(ssh_key_bin.size + 1);
-		if (!ssh_private_key) { git_strarray_free(&headers); return git_engine_oom(env); }
-		memcpy(ssh_private_key, ssh_key_bin.data, ssh_key_bin.size);
-		ssh_private_key[ssh_key_bin.size] = '\0';
+	} else if (is_ssh) {
+		ssh_auth.private_key = malloc(ssh_key_bin.size + 1);
+		if (!ssh_auth.private_key) { git_strarray_free(&headers); return git_engine_oom(env); }
+		memcpy(ssh_auth.private_key, ssh_key_bin.data, ssh_key_bin.size);
+		ssh_auth.private_key[ssh_key_bin.size] = '\0';
 
 		opts.fetch_opts.callbacks.credentials = git_engine_ssh_credential_cb;
-		opts.fetch_opts.callbacks.payload     = ssh_private_key;
+		opts.fetch_opts.callbacks.payload     = &ssh_auth;
+		if (pinned)
+			opts.fetch_opts.callbacks.certificate_check = git_engine_ssh_host_key_cb;
 	}
 
 	error = git_clone(&repo, (char *)url.data, (char *)local_path.data, &opts);
 	git_strarray_free(&headers);
 	if (cred_res) enif_release_resource(cred_res);
-	if (ssh_private_key) free(ssh_private_key);
+	free(ssh_auth.private_key);
 	if (error < 0)
 		return git_engine_error_struct(env, error);
 
@@ -322,7 +368,33 @@ git_engine_ssh_credential_cb(
     (void)url;
     if (!(allowed_types & GIT_CREDENTIAL_SSH_KEY) || !username_from_url)
         return GIT_PASSTHROUGH;
-    return git_credential_ssh_key_memory_new(cred, username_from_url, NULL, (const char *)payload, "");
+    return git_credential_ssh_key_memory_new(cred, username_from_url, NULL,
+                                             ((git_engine_ssh_auth *)payload)->private_key, "");
+}
+
+static int
+git_engine_ssh_host_key_cb(git_cert *cert, int valid, const char *host, void *payload)
+{
+	git_engine_ssh_auth *auth = (git_engine_ssh_auth *)payload;
+	git_cert_hostkey *server = (git_cert_hostkey *)cert;
+	ERL_NIF_TERM head, tail;
+	ErlNifBinary key;
+
+	(void)valid; (void)host;
+
+	/* an HTTPS certificate: keep libgit2's own verdict */
+	if (cert->cert_type != GIT_CERT_HOSTKEY_LIBSSH2)
+		return GIT_PASSTHROUGH;
+	if (!(server->type & GIT_CERT_SSH_RAW))
+		return GIT_ECERTIFICATE;
+
+	for (tail = auth->host_keys; enif_get_list_cell(auth->env, tail, &head, &tail);) {
+		if (enif_inspect_binary(auth->env, head, &key) && key.size == server->hostkey_len &&
+		    memcmp(key.data, server->hostkey, key.size) == 0)
+			return 0;
+	}
+
+	return GIT_ECERTIFICATE;
 }
 
 ERL_NIF_TERM
@@ -337,7 +409,13 @@ git_engine_repository_fetch(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	git_engine_credential_res *cred_res = NULL;
 	git_engine_credential_payload cred_payload;
 	ErlNifBinary ssh_key_bin;
-	char *ssh_private_key = NULL;
+	git_engine_ssh_auth ssh_auth = { NULL, env, 0 };
+	int is_ssh, pinned;
+
+	/* argv[3]: PID = HTTP runner, PEM or {PEM, host keys} = SSH key, else = no auth */
+	is_ssh = git_engine_get_ssh_auth(env, argv[3], &ssh_key_bin, &ssh_auth.host_keys, &pinned);
+	if (is_ssh < 0)
+		return enif_make_badarg(env);
 
 	if (!enif_inspect_binary(env, argv[0], &repo_path))
 		return enif_make_badarg(env);
@@ -351,7 +429,6 @@ git_engine_repository_fetch(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 
 	refspecs = git_strarray_from_list(env, argv[2]);
 
-	/* argv[3]: PID = HTTP runner, binary = SSH key PEM, else = no auth */
 	if (enif_get_local_pid(env, argv[3], &cred_payload.runner_pid)) {
 		cred_res = enif_alloc_resource(git_engine_credential_type,
 		                               sizeof(git_engine_credential_res));
@@ -365,14 +442,16 @@ git_engine_repository_fetch(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 
 		fetch_opts.callbacks.credentials = git_engine_credential_acquire_cb;
 		fetch_opts.callbacks.payload     = &cred_payload;
-	} else if (enif_inspect_binary(env, argv[3], &ssh_key_bin)) {
-		ssh_private_key = malloc(ssh_key_bin.size + 1);
-		if (!ssh_private_key) { git_strarray_free(&refspecs); return git_engine_oom(env); }
-		memcpy(ssh_private_key, ssh_key_bin.data, ssh_key_bin.size);
-		ssh_private_key[ssh_key_bin.size] = '\0';
+	} else if (is_ssh) {
+		ssh_auth.private_key = malloc(ssh_key_bin.size + 1);
+		if (!ssh_auth.private_key) { git_strarray_free(&refspecs); return git_engine_oom(env); }
+		memcpy(ssh_auth.private_key, ssh_key_bin.data, ssh_key_bin.size);
+		ssh_auth.private_key[ssh_key_bin.size] = '\0';
 
 		fetch_opts.callbacks.credentials = git_engine_ssh_credential_cb;
-		fetch_opts.callbacks.payload     = ssh_private_key;
+		fetch_opts.callbacks.payload     = &ssh_auth;
+		if (pinned)
+			fetch_opts.callbacks.certificate_check = git_engine_ssh_host_key_cb;
 	}
 
 	error = git_repository_open(&repo, (char *)repo_path.data);
@@ -387,7 +466,7 @@ done:
 	if (remote) git_remote_free(remote);
 	if (repo) git_repository_free(repo);
 	if (cred_res) enif_release_resource(cred_res);
-	if (ssh_private_key) free(ssh_private_key);
+	free(ssh_auth.private_key);
 	git_strarray_free(&refspecs);
 
 	if (error < 0)

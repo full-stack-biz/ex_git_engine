@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking changes
 
-- `Git.repository_clone/5` and `Git.repository_fetch/4` with an SSH private key PEM now need the server's host key in `~/.ssh/known_hosts` of the user running the VM. Without it they return `{:error, %GitError{}}` with `invalid or unknown remote ssh hostkey`. libgit2 reads `HOME` once, when the NIF loads, and `known_hosts` on every connection.
+- `Git.repository_clone/5` and `Git.repository_fetch/4` with an SSH private key PEM now check the server's host key, and return `{:error, %GitError{}}` with `invalid or unknown remote ssh hostkey` when it is not trusted. Pass the trusted keys as `{pem, host_keys}`, or have them in `~/.ssh/known_hosts` of the user running the VM. libgit2 reads `HOME` once, when the NIF loads, and `known_hosts` on every connection.
+- The same argument given as any other tuple raises `ArgumentError`. Before, it was ignored and meant no auth.
+
+### Added
+
+- `Git.repository_clone/5` and `Git.repository_fetch/4` accept `{pem, host_keys}`: an SSH private key PEM and the raw public keys of the only host keys to trust. `known_hosts` is then not used to decide.
 
 ### Security
 
