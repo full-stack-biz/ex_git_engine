@@ -345,6 +345,7 @@ static ErlNifFunc git_engine_funcs[] =
 	{"reference_next", 1, git_engine_reference_next, 0},
 	{"reference_resolve", 2, git_engine_reference_resolve, 0},
 	{"reference_create", 5, git_engine_reference_create, 0},
+	{"reference_transaction", 2, git_engine_reference_transaction, 0},
 	{"reference_delete", 2, git_engine_reference_delete, 0},
 	{"reference_dwim", 2,   git_engine_reference_dwim, 0},
 	{"reference_log?", 2, git_engine_reference_has_log, 0},

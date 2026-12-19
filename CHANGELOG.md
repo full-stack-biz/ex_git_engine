@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0] - 2026-12-19
+
+### Added
+
+- `Git.reference_transaction/2` and `GitAgent.reference_transaction/3`: apply `[{name, expected_oid, new_oid}]` all or nothing. Every ref is locked, then each must still point at `expected_oid` (`:undefined`: must not exist); otherwise nothing is written and `{:error, {:stale_ref, name}}` names the first ref that moved. A `new_oid` of `:undefined` deletes the ref.
+
+### Fixed
+
+- A push no longer overwrites a ref that another writer moved after the push's stale check (two `GitAgent`s or nodes on one repository): every create, update and delete is a compare-and-swap on the client's old oid, and a ref that moved is rejected with `ng <ref> :stale_ref`, as a stale old oid already was. Before, the update was written with `force`, and a delete removed the ref whatever it pointed at.
+- An atomic push (`--atomic`) writes its refs in one ref transaction, so it applies all of them or none.
+
 ## [0.16.0] - 2026-12-07
 
 ### Breaking changes
@@ -273,6 +284,7 @@ First release as a standalone Hex package, extracted and modernised from [git.li
 - Tag peeling and `GitAgent` tag-related functions.
 - `references_target` resolution for symbolic refs.
 
+[0.17.0]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.14.0...v0.15.0

@@ -484,6 +484,20 @@ defmodule ExGitEngine.Git do
   end
 
   @doc """
+  Applies `[{name, expected_oid, new_oid}]` all or nothing.
+
+  Every ref is locked, then each must still point at `expected_oid`
+  (`:undefined`: must not exist). Otherwise nothing is written and
+  `{:error, {:stale_ref, name}}` names the first ref that moved. A `new_oid`
+  of `:undefined` deletes the ref.
+  """
+  @spec reference_transaction(repo, [{binary, oid | :undefined, oid | :undefined}]) ::
+          :ok | {:error, {:stale_ref, binary}} | {:error, term}
+  def reference_transaction(_repo, _updates) do
+    :erlang.nif_error(:not_loaded)
+  end
+
+  @doc """
   Deletes an existing reference.
   """
   @spec reference_delete(repo, binary) :: :ok | {:error, term}

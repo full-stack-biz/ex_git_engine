@@ -449,6 +449,18 @@ defmodule ExGitEngine.GitAgent do
   end
 
   @doc """
+  Applies ref updates all or nothing. See `ExGitEngine.Git.reference_transaction/2`.
+  """
+  @spec reference_transaction(
+          agent,
+          [{binary, Git.oid() | :undefined, Git.oid() | :undefined}],
+          keyword
+        ) ::
+          :ok | {:error, {:stale_ref, binary}} | {:error, term}
+  def reference_transaction(agent, updates, opts \\ []),
+    do: exec(agent, {:reference_transaction, updates}, opts)
+
+  @doc """
   Deletes a reference with the given `name`.
   """
   @spec reference_delete(agent, binary, keyword) :: :ok | {:error, term}
@@ -1129,6 +1141,9 @@ defmodule ExGitEngine.GitAgent do
 
   defp call(handle, {:reference_create, name, type, target, force}),
     do: Git.reference_create(handle, name, type, target, force)
+
+  defp call(handle, {:reference_transaction, updates}),
+    do: Git.reference_transaction(handle, updates)
 
   defp call(handle, {:reference_delete, name}), do: Git.reference_delete(handle, name)
 

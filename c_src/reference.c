@@ -517,6 +517,112 @@ git_engine_reference_create(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 	return atoms.ok;
 }
 
+/* Reads an expected or new oid: the atom undefined (no ref) or 20 raw bytes. */
+static int tx_oid(ErlNifEnv *env, ERL_NIF_TERM term, const git_oid **out)
+{
+	ErlNifBinary bin;
+
+	if (!enif_compare(term, atoms.undefined)) {
+		*out = NULL;
+		return 1;
+	}
+	if (!enif_inspect_binary(env, term, &bin) || bin.size != GIT_OID_RAWSZ)
+		return 0;
+	*out = (const git_oid *) bin.data;
+	return 1;
+}
+
+/* Applies [{name, expected, new}] all or nothing. Every ref is locked first;
+ * then each must hold `expected` (undefined: must not exist), else nothing is
+ * written and {error, {stale_ref, name}} names the first ref that moved. `new`
+ * undefined deletes the ref. */
+ERL_NIF_TERM
+git_engine_reference_transaction(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+	git_engine_repository *repo;
+	git_transaction *tx = NULL;
+	ERL_NIF_TERM list, head, result = atoms.ok;
+	const ERL_NIF_TERM *cmd;
+	unsigned int len, i = 0, n;
+	int arity, error = 0;
+	char **names;
+	const git_oid **expected, **target;
+	ErlNifBinary bin;
+	git_oid current;
+
+	if (!enif_get_resource(env, argv[0], git_engine_repository_type, (void **) &repo))
+		return enif_make_badarg(env);
+	if (!enif_get_list_length(env, argv[1], &len) || len == 0)
+		return enif_make_badarg(env);
+
+	names = calloc(len, sizeof(char *));
+	expected = calloc(len, sizeof(git_oid *));
+	target = calloc(len, sizeof(git_oid *));
+	if (names == NULL || expected == NULL || target == NULL) {
+		free(names); free(expected); free(target);
+		return git_engine_oom(env);
+	}
+
+	list = argv[1];
+	while (enif_get_list_cell(env, list, &head, &list)) {
+		if (!enif_get_tuple(env, head, &arity, &cmd) || arity != 3 ||
+		    !enif_inspect_binary(env, cmd[0], &bin) ||
+		    !tx_oid(env, cmd[1], &expected[i]) || !tx_oid(env, cmd[2], &target[i])) {
+			result = enif_make_badarg(env);
+			goto out;
+		}
+		names[i] = strndup((const char *) bin.data, bin.size);
+		if (names[i++] == NULL) {
+			result = git_engine_oom(env);
+			goto out;
+		}
+	}
+
+	if ((error = git_transaction_new(&tx, repo->repo)) < 0)
+		goto out;
+
+	for (n = 0; n < len; n++)
+		if ((error = git_transaction_lock_ref(tx, names[n])) < 0)
+			goto out;
+
+	/* Locked: nobody else can move these refs until commit or free. */
+	for (n = 0; n < len; n++) {
+		error = git_reference_name_to_id(&current, repo->repo, names[n]);
+		if (error == GIT_ENOTFOUND && expected[n] == NULL) {
+			error = 0;
+		} else if (error < 0 && error != GIT_ENOTFOUND) {
+			goto out;
+		} else if (error == GIT_ENOTFOUND || expected[n] == NULL ||
+		           !git_oid_equal(&current, expected[n])) {
+			size_t name_len = strlen(names[n]);
+			ERL_NIF_TERM name_term;
+
+			memcpy(enif_make_new_binary(env, name_len, &name_term), names[n], name_len);
+			error = 0;
+			result = enif_make_tuple2(env, atoms.error,
+			                          enif_make_tuple2(env, enif_make_atom(env, "stale_ref"), name_term));
+			goto out;
+		}
+
+		error = target[n] ? git_transaction_set_target(tx, names[n], target[n], NULL, NULL)
+		                  : git_transaction_remove(tx, names[n]);
+		if (error < 0)
+			goto out;
+	}
+
+	error = git_transaction_commit(tx);
+
+out:
+	git_transaction_free(tx);
+	for (n = 0; n < i; n++)
+		free(names[n]);
+	free(names); free(expected); free(target);
+
+	if (error < 0)
+		return git_engine_error_struct(env, error);
+	return result;
+}
+
 ERL_NIF_TERM
 git_engine_reference_delete(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {

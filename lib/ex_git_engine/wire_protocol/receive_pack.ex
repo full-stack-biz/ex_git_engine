@@ -441,23 +441,29 @@ defmodule ExGitEngine.WireProtocol.ReceivePack do
   defp apply_each(agent, cmds) do
     cmd_errors =
       Enum.reduce(cmds, %{}, fn cmd, cmd_errors ->
-        case validate_cmd(agent, cmd) do
-          :ok ->
-            push_cmd(agent, cmd)
-            cmd_errors
-
-          {:error, reason} ->
-            Map.put(cmd_errors, refname(cmd), reason)
+        with :ok <- validate_cmd(agent, cmd),
+             :ok <- push_cmd(agent, cmd) do
+          cmd_errors
+        else
+          {:error, reason} -> Map.put(cmd_errors, refname(cmd), reason)
         end
       end)
 
     {:ok, cmd_errors}
   end
 
+  # All refs are written in one ref transaction, so a ref moved by another
+  # writer after validation fails the whole push instead of half of it.
   defp apply_atomic(agent, cmds) do
-    case Enum.find_value(cmds, &validation_error(agent, &1)) do
+    error =
+      Enum.find_value(cmds, &validation_error(agent, &1)) ||
+        case write_refs(agent, cmds) do
+          :ok -> nil
+          {:error, name, reason} -> {name, reason}
+        end
+
+    case error do
       nil ->
-        Enum.each(cmds, &push_cmd(agent, &1))
         {:ok, %{}}
 
       {name, reason} ->
@@ -473,26 +479,27 @@ defmodule ExGitEngine.WireProtocol.ReceivePack do
     end
   end
 
-  defp push_cmd(agent, {:create, new_oid, name}) do
-    case GitAgent.reference_create(agent, name, :oid, new_oid) do
+  defp push_cmd(agent, cmd) do
+    case write_refs(agent, [cmd]) do
       :ok -> :ok
+      {:error, _name, reason} -> {:error, reason}
+    end
+  end
+
+  # Compare-and-swap on every ref: each must still hold the old oid the client
+  # sent (absent for a create), so a write by anyone else since validate_cmd/2
+  # (another agent or node on the same storage) is refused, not overwritten.
+  defp write_refs(agent, cmds) do
+    case GitAgent.reference_transaction(agent, Enum.map(cmds, &ref_update/1)) do
+      :ok -> :ok
+      {:error, {:stale_ref, name}} -> {:error, name, :stale_ref}
       {:error, reason} -> raise reason
     end
   end
 
-  defp push_cmd(agent, {:update, _old_oid, new_oid, name}) do
-    case GitAgent.reference_create(agent, name, :oid, new_oid, force: true) do
-      :ok -> :ok
-      {:error, reason} -> raise reason
-    end
-  end
-
-  defp push_cmd(agent, {:delete, _old_oid, name}) do
-    case GitAgent.reference_delete(agent, name) do
-      :ok -> :ok
-      {:error, reason} -> raise reason
-    end
-  end
+  defp ref_update({:create, new_oid, name}), do: {name, :undefined, new_oid}
+  defp ref_update({:update, old_oid, new_oid, name}), do: {name, old_oid, new_oid}
+  defp ref_update({:delete, old_oid, name}), do: {name, old_oid, :undefined}
 
   defp check_stale(current, expected) when current == expected, do: :ok
   defp check_stale(_current, _expected), do: {:error, :stale_ref}
