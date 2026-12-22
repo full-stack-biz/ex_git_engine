@@ -2,7 +2,8 @@ defmodule ExGitEngine.WireProtocol do
   @moduledoc """
   Conveniences for Git transport protocol and server side commands.
 
-  *This module implements version 2 of [Git's wire protocol](https://git-scm.com/docs/protocol-v2).*
+  *This module implements version 0 of [Git's wire protocol](https://git-scm.com/docs/gitprotocol-pack).*
+  It ignores a client's request for version 1 or 2, and the client falls back to version 0.
 
   It functions as a very basic finite-state machine by processing incoming client requests
   and forwarding them to the underlying service implementation (respectively `receive-pack` and `upload-pack`).

@@ -55,7 +55,7 @@ The Makefile handles C compilation of the libgit2 wrapper NIF. The `elixir_make`
 
 ### Wire Protocol
 
-**`ExGitEngine.WireProtocol`** - Git transport protocol v2 implementation
+**`ExGitEngine.WireProtocol`** - Git transport protocol v0 implementation (no v2: no `ls-refs` or `fetch` commands)
 - Implements both client and server sides of the protocol
 - Acts as a finite-state machine: processes incoming requests, dispatches to services, returns encoded responses
 - Two main services: `ReceivePack` (git push) and `UploadPack` (git fetch/pull)
