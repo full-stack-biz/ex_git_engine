@@ -475,6 +475,14 @@ defmodule ExGitEngine.GitAgent do
     do: exec(agent, {:graph_ahead_behind, local, upstream}, opts)
 
   @doc """
+  Returns whether every one of `oids` is a commit that is one of `tips` or an ancestor of one.
+  An oid that is missing or is not a commit gives `false`.
+  """
+  @spec reachable?(agent, [Git.oid()], [Git.oid()], keyword) :: {:ok, boolean} | {:error, term}
+  def reachable?(agent, oids, tips, opts \\ []),
+    do: exec(agent, {:reachable?, oids, tips}, opts)
+
+  @doc """
   Returns the Git object with the given `oid`.
   """
   @spec object(agent, Git.oid(), keyword) :: {:ok, git_object} | {:error, term}
@@ -932,6 +940,7 @@ defmodule ExGitEngine.GitAgent do
              :pack_commits_file,
              :blame,
              :graph_ahead_behind,
+             :reachable?,
              :odb_writepack_commit
            ] do
     JobLimiter.submit(from, fn -> call_off_agent(op, config.path) end)
@@ -1154,6 +1163,17 @@ defmodule ExGitEngine.GitAgent do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # The walk visits what `oids` reach and `tips` do not: nothing, when all are reachable.
+  defp call(handle, {:reachable?, oids, tips}) do
+    with {:ok, walk} <- Git.revwalk_new(handle),
+         :ok <- walk_insert(walk, Enum.map(tips, &{&1, true})) do
+      case walk_insert(walk, Enum.map(oids, &{&1, false})) do
+        :ok -> {:ok, Git.revwalk_next(walk) == {:error, :iterover}}
+        {:error, _missing_or_not_a_commit} -> {:ok, false}
+      end
     end
   end
 

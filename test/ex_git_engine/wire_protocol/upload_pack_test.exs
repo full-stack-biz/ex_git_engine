@@ -198,12 +198,14 @@ defmodule ExGitEngine.WireProtocol.UploadPackTest do
     end
 
     test "want lines with caps transition to :upload_haves" do
+      {agent, _tmp, [oid]} = linear_repo(1)
+
       handle = %UploadPack{
+        agent: agent,
         state: :upload_req,
         advertised_caps: ExGitEngine.WireProtocol.server_capabilities("git-upload-pack")
       }
 
-      oid = String.duplicate("a", 40)
       lines = [{:want, "#{oid} multi_ack_detailed"}, :flush]
 
       {new_handle, _remaining, output} = UploadPack.next(handle, lines)
@@ -214,12 +216,14 @@ defmodule ExGitEngine.WireProtocol.UploadPackTest do
     end
 
     test "want lines without caps transition to :upload_haves" do
+      {agent, _tmp, [oid]} = linear_repo(1)
+
       handle = %UploadPack{
+        agent: agent,
         state: :upload_req,
         advertised_caps: ExGitEngine.WireProtocol.server_capabilities("git-upload-pack")
       }
 
-      oid = String.duplicate("b", 40)
       lines = [{:want, oid}, :flush]
 
       {new_handle, _remaining, _output} = UploadPack.next(handle, lines)
@@ -228,12 +232,13 @@ defmodule ExGitEngine.WireProtocol.UploadPackTest do
     end
 
     test "want lines and flush in separate SSH DATA messages" do
+      {agent, _tmp, [oid]} = linear_repo(1)
+
       handle = %UploadPack{
+        agent: agent,
         state: :upload_req,
         advertised_caps: ExGitEngine.WireProtocol.server_capabilities("git-upload-pack")
       }
-
-      oid = String.duplicate("c", 40)
 
       {handle, [], []} = UploadPack.next(handle, [{:want, "#{oid} multi_ack_detailed"}])
       assert handle.state == :upload_req
@@ -744,6 +749,63 @@ defmodule ExGitEngine.WireProtocol.UploadPackTest do
       {_handle, [], update} = UploadPack.next(handle, lines)
 
       assert {:unshallow, ExGitEngine.Git.oid_parse(second)} in update
+    end
+  end
+
+  describe "wants" do
+    defp want(agent, hex, opts \\ []) do
+      handle =
+        struct!(
+          %UploadPack{
+            agent: agent,
+            state: :upload_req,
+            advertised_caps: ExGitEngine.WireProtocol.server_capabilities("git-upload-pack")
+          },
+          opts
+        )
+
+      {handle, [], output} = UploadPack.next(handle, [{:want, hex}, :flush])
+      {handle.state, output}
+    end
+
+    defp bare_git(tmp, args) do
+      ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+      {out, 0} = System.cmd("git", ["-C", Path.join(tmp, "bare")] ++ ident ++ args)
+      String.trim(out)
+    end
+
+    test "a ref's commit and its ancestors are served" do
+      {agent, _tmp, [tip, _, ancestor]} = linear_repo(3)
+
+      for hex <- [tip, ancestor], do: assert({:upload_haves, []} = want(agent, hex))
+    end
+
+    test "an object no ref reaches is refused, with and without a depth" do
+      {agent, tmp, [tip | _]} = linear_repo(2)
+      orphan = bare_git(tmp, ["commit-tree", "-p", tip, "-m", "secret", "main^{tree}"])
+      blob = bare_git(tmp, ["rev-parse", "main:f1.txt"])
+
+      for hex <- [orphan, blob, String.duplicate("a", 40)] do
+        assert want(agent, hex) == {:done, ["ERR upload-pack: not our ref #{hex}"]}
+      end
+
+      handle = %UploadPack{agent: agent, state: :upload_req}
+
+      assert {%{state: :done}, [], ["ERR " <> _]} =
+               UploadPack.next(handle, [{:want, orphan}, {:deepen, 1}, :flush])
+    end
+
+    test "a commit that only a hidden ref reaches is refused" do
+      {agent, tmp, [tip | _]} = linear_repo(2)
+      pull = bare_git(tmp, ["commit-tree", "-p", tip, "-m", "pr", "main^{tree}"])
+      bare_git(tmp, ["update-ref", "refs/pull/1/head", pull])
+
+      assert {:upload_haves, []} = want(agent, pull)
+
+      assert want(agent, pull, hide_refs: ["refs/pull/"]) ==
+               {:done, ["ERR upload-pack: not our ref #{pull}"]}
+
+      assert {:upload_haves, []} = want(agent, tip, hide_refs: ["refs/pull/"])
     end
   end
 end

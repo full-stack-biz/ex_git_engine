@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2026-12-28
+
+### Added
+
+- `GitAgent.reachable?/4`: whether every given commit is one of the given tips or an ancestor of one.
+- `hide_refs` option of `WireProtocol.UploadPack` (`WireProtocol.new(agent, "git-upload-pack", hide_refs: ["refs/pull/"])`): a commit that only a ref with one of these prefixes reaches cannot be fetched, as with git's `transfer.hideRefs`. The caller removes the refs from the advertisement.
+
+### Security
+
+- `git-upload-pack` checks each `want`. A client gets only commits that a ref reaches; any other object is answered with `ERR upload-pack: not our ref <oid>`, as git does. Before, a client that could read a repository got any commit whose hash it knew, such as one removed by a force push or a branch deletion.
+
 ## [0.17.0] - 2026-12-19
 
 ### Added
@@ -284,6 +295,7 @@ First release as a standalone Hex package, extracted and modernised from [git.li
 - Tag peeling and `GitAgent` tag-related functions.
 - `references_target` resolution for symbolic refs.
 
+[0.18.0]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/full-stack-biz/ex_git_engine/compare/v0.15.0...v0.15.1

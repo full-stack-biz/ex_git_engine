@@ -1,6 +1,11 @@
 defmodule ExGitEngine.WireProtocol.UploadPack do
   @moduledoc """
   Module implementing the `git-upload-pack` command.
+
+  A client gets only commits that a ref reaches. Any other `want` is answered with
+  `ERR upload-pack: not our ref <oid>`, as git does. Refs whose full name starts with one of
+  `:hide_refs` (as git's `transfer.hideRefs`) do not count. The caller also leaves them out of
+  the advertisement.
   """
 
   @behaviour ExGitEngine.WireProtocol
@@ -26,6 +31,7 @@ defmodule ExGitEngine.WireProtocol.UploadPack do
     shallow_pack: nil,
     pkt_rest: "",
     send: nil,
+    hide_refs: [],
     keepalive_ms: 5_000
   ]
 
@@ -41,6 +47,7 @@ defmodule ExGitEngine.WireProtocol.UploadPack do
           shallow_pack: [Git.oid()] | nil,
           pkt_rest: binary,
           send: (iodata -> term) | nil,
+          hide_refs: [binary],
           keepalive_ms: pos_integer
         }
 
@@ -170,9 +177,37 @@ defmodule ExGitEngine.WireProtocol.UploadPack do
 
     handle = %{handle | state: :upload_haves, caps: caps, wants: parse_cmds(wants)}
 
-    if depth,
-      do: shallow_update(handle, client_shallows, depth, lines),
-      else: {handle, lines, []}
+    case check_wants(handle) do
+      :ok when is_nil(depth) -> {handle, lines, []}
+      :ok -> shallow_update(handle, client_shallows, depth, lines)
+      {:error, reason} -> error_output(handle, reason)
+    end
+  end
+
+  # Most wants are tips, which needs no walk. Over HTTP a ref can move between the advertisement
+  # and this request, so a commit that is still reachable is also fine (git: check_non_tip).
+  defp check_wants(%__MODULE__{wants: wants, agent: agent} = handle) do
+    with {:ok, tips} <- visible_tips(handle),
+         [want | _] = others <- wants -- tips,
+         {:ok, false} <- GitAgent.reachable?(agent, others, tips, timeout: :infinity) do
+      {:error, {:not_our_ref, want}}
+    else
+      {:error, reason} -> {:error, reason}
+      _all_reachable -> :ok
+    end
+  end
+
+  # The oids that `ExGitEngine.WireProtocol.reference_discovery/3` advertises, without hidden refs.
+  defp visible_tips(%__MODULE__{agent: agent, hide_refs: hidden}) do
+    with {:ok, refs} <-
+           GitAgent.references(agent, target: :commit, stream_chunk_size: :infinity) do
+      tips = for ref <- refs, not String.starts_with?(ref.prefix <> ref.name, hidden), do: ref.oid
+
+      case GitAgent.head(agent) do
+        {:ok, head} -> {:ok, Enum.uniq([head.oid | tips])}
+        {:error, _unborn} -> {:ok, Enum.uniq(tips)}
+      end
+    end
   end
 
   # git/upload-pack.c deepen/send_shallow/send_unshallow: boundary commits the
@@ -268,6 +303,7 @@ defmodule ExGitEngine.WireProtocol.UploadPack do
     {%{handle | state: :done}, [], ["ERR " <> error_message(reason)]}
   end
 
+  defp error_message({:not_our_ref, oid}), do: "upload-pack: not our ref #{Git.oid_fmt(oid)}"
   defp error_message(:busy), do: "server is busy, try again later"
   defp error_message(_reason), do: "upload-pack failed"
 
